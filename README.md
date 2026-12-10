@@ -142,7 +142,11 @@ All required dependencies are specified in `environment.yml`:
 
 ## Known Issues
 
-- The solver currently shows incorrect results and requires debugging
+- **Update (December 2026):** the incorrect results were traced to two implementation bugs:
+  the heater flux was divided by the wall conductivity (issue #11), and the diffusion coefficient
+  was a frozen copy of k at 290 K, so the vapor core never conducted. With these fixed, the model
+  reproduces the Faghri start-up front (RMS error 35 K instead of 231 K).
+  See [`analysis/2026_review/REVIEW.md`](analysis/2026_review/REVIEW.md) for all findings.
 - Parallel execution may be slower than serial due to overhead
 - Some experimental data comparison features require specific file structures
 
