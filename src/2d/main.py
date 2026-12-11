@@ -1,7 +1,7 @@
-from fipy import CellVariable, Grid2D, TransientTerm, DiffusionTerm, Viewer, FaceVariable, ImplicitSourceTerm
+from fipy import CellVariable, Grid2D, TransientTerm, DiffusionTerm, Viewer, FaceVariable, ImplicitSourceTerm, LinearLUSolver
 from fipy.tools import numerix as npx
 from fipy.meshes import CylindricalGrid2D
-from utils import preview_face_mask, preview_cell_mask
+from utils.utils import preview_face_mask, preview_cell_mask  # utils.py was moved to utils/ in "Cleanup Part 1"
 from params import get_all_params, get_param_group
 from material_properties import get_wick_properties, get_vc_properties, get_steel_properties, get_sodium_properties
 from mesh import generate_composite_mesh
@@ -83,11 +83,15 @@ wall_cond_cells = wall_cells & (z_cell > (dimensions['L_e'] + dimensions['L_a'])
 
 # preview_cell_mask(mesh, vc_evap_cond_cells | vc_adiabatic_cells | wick_cells | wall_cells, title="All Cells") 
 
-vc_faces = (r_face <= dimensions['R_vc'])
+# Interface faces sit exactly on R_vc / R_wick up to floating-point round-off, so compare with a
+# tolerance. Without it, a face at r == R_wick belongs to *no* region and gets k = 0 (the current
+# mesh only escapes this because cumsum gives r = 0.011199999999999998 < R_wick).
+r_tol = 1e-9
+vc_faces = (r_face <= dimensions['R_vc'] + r_tol)
 vc_evap_cond_faces = vc_faces & ((z_face < dimensions['L_e']) | (z_face > (dimensions['L_e'] + dimensions['L_a'])))
 vc_adiabatic_faces = vc_faces & ((z_face > dimensions['L_e']) & (z_face < dimensions['L_e'] + dimensions['L_a']))
-wick_faces = ((dimensions['R_vc'] < r_face) & (r_face < dimensions['R_wick']))
-wall_faces = (r_face > dimensions['R_wick'])
+wick_faces = ((dimensions['R_vc'] + r_tol < r_face) & (r_face <= dimensions['R_wick'] + r_tol))
+wall_faces = (r_face > dimensions['R_wick'] + r_tol)
 
 # preview_face_mask(mesh, wall_faces, title="Wall Faces")
 # preview_face_mask(mesh, wall_evap_adia_faces, title="Wall Evaporator and Adiabatic Faces")
@@ -126,12 +130,14 @@ faces_condenser = (mesh.facesRight & (z_face > (dimensions['L_e'] + dimensions['
 # preview_face_mask(mesh, faces_evaporator, title="Evaporator Faces")
 # preview_face_mask(mesh, faces_condenser, title="Condenser Faces")
 
-# Constant influx
+# Constant influx: q is a heat flux [W/m^2] into the outer wall over the heater faces
 q = parameters['Q_input_flux']
 
 # Convective boundary condition
-Gamma = FaceVariable(mesh=mesh, value=k)
-Gamma.setValue(0., where=faces_condenser)
+# NOTE: Gamma must stay *linked* to T. `FaceVariable(mesh=mesh, value=k)` stores a frozen
+# copy of k evaluated at the initial temperature (290 K), so the vapor core conductivity
+# never switched on (k_vc(290 K) ~ 1e-9 W/mK) and wall/wick k stayed at their 290 K values.
+Gamma = k * (~faces_condenser)
 MA = npx.MA
 tmp = MA.repeat(mesh._faceCenters[..., npx.NewAxis,:], 2, 1)
 cellToFaceDistanceVectors = tmp - npx.take(mesh._cellCenters, mesh.faceCellIDs, axis=1)
@@ -142,12 +148,28 @@ dPf = FaceVariable(mesh=mesh,
                    value=mesh._faceToCellDistanceRatio * cellDistanceVectors)
 n = mesh.faceNormals
 a = FaceVariable(mesh=mesh, value=h*n, rank=1)
-b = FaceVariable(mesh=mesh, value=k, rank=0)
+b = k  # keep linked to T (a FaceVariable(value=k) would be a frozen copy)
 g = FaceVariable(mesh=mesh, value=h*T_amb, rank=0)
 RobinCoeff = faces_condenser * k * n / (dPf.dot(a) + b)
+# Heater: the divergence of a boundary *heat flux* enters the energy equation directly.
+# Do NOT divide by k (that is only needed for T.faceGrad.constrain(q/k, ...)); dividing by k
+# injected 9.3 W instead of 119 W (GitHub issue #11).
 eq = (TransientTerm(coeff=cp*rho, var=T) == DiffusionTerm(coeff=Gamma, var=T) + (RobinCoeff * g).divergence
        - ImplicitSourceTerm(coeff=(RobinCoeff * a.dot(n)).divergence, var=T)
-       + (faces_evaporator * (q/k)).divergence)
+       + (faces_evaporator * q).divergence)
+
+# Radiation from the condenser outer surface (emissivity from config; previously unused).
+# Linearised with lagged T: eps*sigma*(T^4 - T_amb^4) = h_rad * (T - T_amb).
+USE_RADIATION = True
+if USE_RADIATION:
+    h_rad = parameters['emissivity'] * constants['sigma'] * (T.faceValue**2 + T_amb**2) * (T.faceValue + T_amb)
+    H_rad = (faces_condenser * h_rad).divergence
+    eq = eq - ImplicitSourceTerm(coeff=H_rad, var=T) + H_rad * T_amb
+
+# Explicit solver tolerance: with FiPy >= 4 and the SciPy suite the default LinearLUSolver
+# (tolerance 1e-5) returns the initial guess unchanged once the per-step change is small,
+# which silently freezes the temperature field.
+solver = LinearLUSolver(tolerance=1e-15, iterations=3)
 
 T.setValue(T_amb)  # Set initial temperature
 
@@ -199,7 +221,7 @@ print(f"Simulating for {t_end} seconds...")
 # region Solver WITHOUT temperature-dependent properties (DON'T FORGET hasOld=False in definition of CellVariable!)
 for t in npx.arange(0, t_end, dt):
     # eq.solve(var=T, dt=dt)
-    res = eq.sweep(var=T, dt=dt)
+    res = eq.sweep(var=T, dt=dt, solver=solver)
     # Capture profile if current time t is at or just past a scheduled measure_time
     if next_measure_time_idx < len(measure_times) and t >= measure_times[next_measure_time_idx]:
         current_time_step = t # Use the actual time t from the loop for consistency

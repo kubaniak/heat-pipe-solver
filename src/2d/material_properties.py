@@ -193,11 +193,20 @@ def k_eff_wick(T, Na_props, steel_props, params):
     return k_Na_i * numerator / denominator
 
 def c_p_eff_wick(T, Na_props, steel_props, params):
+    """Mass-weighted specific heat of the sodium/steel wick.
+
+    The solver multiplies rho_eff_wick * c_p_eff_wick, so c_p must be mass-weighted for
+    that product to equal the volumetric heat capacity eps*rho_Na*c_Na + (1-eps)*rho_s*c_s.
+    (A volume-weighted c_p overestimates rho*c_p by ~50 % and the latent heat by ~3x.)
+    """
     c_p_l = Na_props['specific_heat_liquid'](T)
     c_p_s = Na_props['specific_heat_solid'](T)
     c_p_Na_i = get_c_p_Na_i(T, Na_props, params, c_p_l, c_p_s)
+    rho_Na_i = get_rho_Na_i(T, params, Na_props['density_liquid'](T), Na_props['density_solid'](T))
+    rho_st = steel_props['density_cond'](T)
     epsilon = params['porosity_wick']
-    return epsilon * c_p_Na_i + (1 - epsilon) * steel_props['specific_heat'](T)
+    rho_c = epsilon * rho_Na_i * c_p_Na_i + (1 - epsilon) * rho_st * steel_props['specific_heat'](T)
+    return rho_c / (epsilon * rho_Na_i + (1 - epsilon) * rho_st)
 
 def rho_eff_wick(T, Na_props, steel_props, params):
     rho_l = Na_props['density_liquid'](T)

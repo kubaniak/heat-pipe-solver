@@ -110,16 +110,17 @@ def generate_composite_mesh(mesh_params: dict, dimensions: dict) -> tuple[NonUni
 
     # Assign cell types based on cell centers' spatial coordinates
     cell_types = np.zeros(mesh.numberOfCells, dtype=int)
-    x, y = mesh.cellCenters  # Get coordinates of cell centers
-    
+    # CylindricalGrid2D: first coordinate is r (radial), second is z (axial)
+    r, z = mesh.cellCenters
+
     # Define radial regions
-    vc_mask = (y <= R["vc"])
-    wick_mask = (y > R["vc"]) & (y <= R["wick"])
-    wall_mask = (y > R["wick"])
-    
+    vc_mask = (r <= R["vc"])
+    wick_mask = (r > R["vc"]) & (r <= R["wick"])
+    wall_mask = (r > R["wick"])
+
     # Define axial regions
-    evap_mask = (x <= dimensions["L_e"]) | (x >= dimensions["L_e"] + dimensions["L_a"])
-    adiabatic_mask = (x > dimensions["L_e"]) & (x < dimensions["L_e"] + dimensions["L_a"])
+    evap_mask = (z <= dimensions["L_e"]) | (z >= dimensions["L_e"] + dimensions["L_a"])
+    adiabatic_mask = (z > dimensions["L_e"]) & (z < dimensions["L_e"] + dimensions["L_a"])
     
     # Assign cell types based on both radial and axial regions
     # Base radial types: vapor core=0, wick=10, wall=20
